@@ -366,8 +366,12 @@ DWORD CALLBACK OLESTREAM32_Get(LPOLESTREAM this_, void *a, DWORD b)
 {
     WORD args[2 + 2 + 2];
     SEGPTR this16 = OLESTREAM_16(this_);
-    WORD seg = AllocSelectorArray16(b / 0x10000 + 1);
+    DWORD count = b / 0x10000 + (b % 0x10000 ? 1 : 0);
+    WORD seg;
     DWORD ret;
+    if (!b)
+        return 0;
+    seg = AllocSelectorArray16((WORD)count);
     if (!seg)
         return 0;
     SELECTOR_SetEntries(seg, a, b, WINE_LDT_FLAGS_DATA);
@@ -379,8 +383,8 @@ DWORD CALLBACK OLESTREAM32_Get(LPOLESTREAM this_, void *a, DWORD b)
     args[0] = LOWORD(b);
     TRACE("seg=%04x size=%08x\n", seg, b);
     WOWCallback16Ex(get_olestream16_vtbl(this16)->Get, WCB16_PASCAL, sizeof(args), args, &ret);
-    for (WORD i = 0; i <= b / 0x10000; i++)
-        FreeSelector16(seg + i);
+    for (WORD i = 0; i < count; i++)
+        FreeSelector16(seg + (i << __AHSHIFT));
     TRACE("result=%08x\n", ret);
     return ret;
 }
@@ -388,11 +392,15 @@ DWORD CALLBACK OLESTREAM32_Put(LPOLESTREAM this_, OLE_CONST void *a, DWORD b)
 {
     WORD args[2 + 2 + 2];
     SEGPTR this16 = OLESTREAM_16(this_);
-    WORD seg = AllocSelectorArray16(b / 0x10000 + 1);
+    DWORD count = b / 0x10000 + (b % 0x10000 ? 1 : 0);
+    WORD seg;
+    DWORD ret;
+    if (!b)
+        return 0;
+    seg = AllocSelectorArray16((WORD)count);
     if (!seg)
         return 0;
     SELECTOR_SetEntries(seg, a, b, WINE_LDT_FLAGS_DATA);
-    DWORD ret;
     args[5] = HIWORD(this16);
     args[4] = LOWORD(this16);
     args[3] = seg;
@@ -401,8 +409,8 @@ DWORD CALLBACK OLESTREAM32_Put(LPOLESTREAM this_, OLE_CONST void *a, DWORD b)
     args[0] = LOWORD(b);
     TRACE("seg=%04x size=%08x\n", seg, b);
     WOWCallback16Ex(get_olestream16_vtbl(this16)->Put, WCB16_PASCAL, sizeof(args), args, &ret);
-    for (WORD i = 0; i <= b / 0x10000; i++)
-        FreeSelector16(seg + i);
+    for (WORD i = 0; i < count; i++)
+        FreeSelector16(seg + (i << __AHSHIFT));
     TRACE("result=%08x\n", ret);
     return ret;
 }
@@ -569,7 +577,17 @@ int CALLBACK ole_client_Callback(LPOLECLIENT client, OLE_NOTIFICATION notif, LPO
 }
 LPOLECLIENT get_ole_client32(SEGPTR client)
 {
-    struct ole_client_info *info = NULL;
+    struct ole_client_info *info;
+    OLECLIENT16 *clientp;
+    if (!client)
+        return NULL;
+    info = find_ole_client_16(client);
+    if (info)
+    {
+        clientp = MapSL(client);
+        info->vtable16 = clientp->lpvtbl;
+        return &info->client;
+    }
     for (int i = 0; i < MAX_OLECLIENT; i++)
     {
         if (!ole_clients[i].used)
@@ -579,12 +597,15 @@ LPOLECLIENT get_ole_client32(SEGPTR client)
         }
     }
     if (!info)
+    {
+        ERR("too many OLE clients (max %d)\n", MAX_OLECLIENT);
         return NULL;
+    }
     info->used = TRUE;
     info->client.lpvtbl = &info->vtable;
     info->vtable.CallBack = ole_client_Callback;
     info->client16 = client;
-    OLECLIENT16 *clientp = MapSL(client);
+    clientp = MapSL(client);
     info->vtable16 = clientp->lpvtbl;
     return &info->client;
 }
@@ -710,7 +731,7 @@ OLESTATUS WINAPI OleSetTargetDevice16(SEGPTR oleobj16, HGLOBAL16 hotd)
     otd32->otdEnvironmentSize = otd->otdEnvironmentSize;
     memcpy(&otd32->otdData, &otd->otdData, exdata);
     OLESTATUS status = OleSetTargetDevice(oleobj, otd32);
-    GlobalUnlock(otd32);
+    GlobalUnlock(hotd32);
     GlobalFree(hotd32);
     GlobalUnlock16(hotd);
     /* workaround for WRITE.EXE */
@@ -858,17 +879,26 @@ OLESTATUS WINAPI OleGetData16(SEGPTR oleobj16, OLECLIPFORMAT fmt, HANDLE16 *hand
 
         if (pict32)
         {
-            if (!(data16 = GlobalAlloc16(GMEM_MOVEABLE, sizeof(*pict16)))) return 0;
-            pict16 = GlobalLock16(data16);
-            pict16->mm = pict32->mm;
-            pict16->xExt = pict32->xExt;
-            pict16->yExt = pict32->yExt;
-            size = GetMetaFileBitsEx(pict32->hMF, 0, NULL);
-            pict16->hMF = GlobalAlloc16(GMEM_MOVEABLE, size);
-            ptr = GlobalLock16(pict16->hMF);
-            GetMetaFileBitsEx(pict32->hMF, size, ptr);
-            GlobalUnlock16(pict16->hMF);
-            GlobalUnlock16(data16);
+            if ((data16 = GlobalAlloc16(GMEM_MOVEABLE, sizeof(*pict16))))
+            {
+                pict16 = GlobalLock16(data16);
+                pict16->mm = pict32->mm;
+                pict16->xExt = pict32->xExt;
+                pict16->yExt = pict32->yExt;
+                size = GetMetaFileBitsEx(pict32->hMF, 0, NULL);
+                pict16->hMF = GlobalAlloc16(GMEM_MOVEABLE, size);
+                ptr = GlobalLock16(pict16->hMF);
+                GetMetaFileBitsEx(pict32->hMF, size, ptr);
+                GlobalUnlock16(pict16->hMF);
+                GlobalUnlock16(data16);
+            }
+            if (result == OLE_WARN_DELETE_DATA && pict32->hMF)
+                DeleteMetaFile(pict32->hMF);
+            GlobalUnlock(handle32);
+            if (result == OLE_WARN_DELETE_DATA)
+                GlobalFree(handle32);
+            if (!data16)
+                return 0;
         }
         *handle = data16;
         return result;
