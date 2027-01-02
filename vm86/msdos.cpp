@@ -683,6 +683,7 @@ extern "C"
         /* Some programs expect that fs is not a valid selector! */
 		SREG(FS) = (WORD)context->SegFs == reg_fs ? 0 : context->SegFs;
 		SREG(GS) = (WORD)context->SegGs == reg_gs ? 0 : context->SegGs;
+		set_flags(context->EFlags);
 		i386_load_segment_descriptor(ES);
 		i386_load_segment_descriptor(SS);
 		i386_load_segment_descriptor(DS);
@@ -690,7 +691,6 @@ extern "C"
 		i386_load_segment_descriptor(GS);
 		i386_jmp_far(SREG(CS), context->Eip);
         m_eip = context->Eip;
-		set_flags(context->EFlags);
 	}
 	unsigned char table[256 * 4 + 2 + 0x8 * 256] = { 0xcf };
 	unsigned char iret[256] = { 0xcf };
@@ -1584,6 +1584,7 @@ try_again:
                             }
                         }
                         mem = memory_base;
+                        m_task.base = (UINT32)tss - (UINT32)memory_base;
                         load_context(&context);
                         continue;
                     }
@@ -1702,6 +1703,7 @@ try_again:
 					    fret = relay_call_from_16((void*)entry, (unsigned char*)args, &context);
 #endif
                         mem = memory_base;
+                        m_task.base = (UINT32)tss - (UINT32)memory_base;
 
                         if (pctx)
                         {
